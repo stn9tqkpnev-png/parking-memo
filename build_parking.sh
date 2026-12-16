@@ -16,8 +16,8 @@ cat > AndroidManifest.xml <<'MANIFESTEOF'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.workbenchnote.parkingmemo"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -119,7 +119,7 @@ class Store {
         for (Zone z : zones(c)) {
             float[] d = new float[1];
             android.location.Location.distanceBetween(loc.getLatitude(), loc.getLongitude(), z.lat, z.lon, d);
-            if (d[0] <= z.r) {
+            if (d[0] <= z.r + Math.min(acc(loc), 50f)) {
                 if (z.url != null && !z.url.isEmpty()) return z;
                 if (first == null) first = z;
             }
@@ -161,12 +161,23 @@ class Store {
                 result.accept(best[0]);
             }
         };
+        final java.util.ArrayList<Location> fixes = new java.util.ArrayList<Location>();
         ls[0] = new LocationListener() {
             public void onLocationChanged(Location fx) {
                 if (done.get()) return;
-                if (fx.getElapsedRealtimeNanos() < t0) return; // 古い測位は無視
+                if (fx.getElapsedRealtimeNanos() < t0) return;
+                fixes.add(fx);
                 if (best[0] == null || acc(fx) < acc(best[0])) best[0] = fx;
-                if (acc(best[0]) <= 15f) finish.run();
+                // 精度15m以内が、近い場所で2回そろったら確定。飛んだ測位1回では確定しない
+                if (acc(fx) <= 15f) {
+                    int near = 0;
+                    for (Location f : fixes) {
+                        float[] d = new float[1];
+                        Location.distanceBetween(fx.getLatitude(), fx.getLongitude(), f.getLatitude(), f.getLongitude(), d);
+                        if (d[0] <= 25f && acc(f) <= 30f) near++;
+                    }
+                    if (near >= 2) { best[0] = fx; finish.run(); }
+                }
             }
             public void onProviderEnabled(String p) { }
             public void onProviderDisabled(String p) { }
@@ -174,13 +185,18 @@ class Store {
         };
         try {
             boolean any = false;
-            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, ls[0], Looper.getMainLooper());
-                any = true;
-            }
             if (lm.getProviders(true).contains("fused")) {
                 lm.requestLocationUpdates("fused", 0L, 0f, ls[0], Looper.getMainLooper());
                 any = true;
+            } else {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, ls[0], Looper.getMainLooper());
+                    any = true;
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0L, 0f, ls[0], Looper.getMainLooper());
+                    any = true;
+                }
             }
             if (!any) {
                 finish.run();
