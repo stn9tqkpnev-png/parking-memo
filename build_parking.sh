@@ -16,8 +16,8 @@ cat > AndroidManifest.xml <<'MANIFESTEOF'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.workbenchnote.parkingmemo"
-    android:versionCode="2"
-    android:versionName="1.1">
+    android:versionCode="3"
+    android:versionName="1.2">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -176,7 +176,7 @@ class Store {
                         Location.distanceBetween(fx.getLatitude(), fx.getLongitude(), f.getLatitude(), f.getLongitude(), d);
                         if (d[0] <= 25f && acc(f) <= 30f) near++;
                     }
-                    if (near >= 2) { best[0] = fx; finish.run(); }
+                    if (near >= 2 && fx.getElapsedRealtimeNanos() - t0 > 5000000000L) { best[0] = fx; finish.run(); }
                 }
             }
             public void onProviderEnabled(String p) { }
@@ -284,7 +284,7 @@ public class BtReceiver extends BroadcastReceiver {
         if (dev == null || car == null || car.isEmpty() || !car.equals(dev.getAddress())) return;
         final android.content.BroadcastReceiver.PendingResult pr = goAsync();
         final android.content.Context app = c.getApplicationContext();
-        Store.fresh(app, 9000, loc -> {
+        Store.fresh(app, 10000, loc -> {
             new Thread(() -> {
                 android.location.Location l = loc;
                 if (l == null) {
