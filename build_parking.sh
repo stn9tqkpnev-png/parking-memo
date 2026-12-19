@@ -16,8 +16,8 @@ cat > AndroidManifest.xml <<'MANIFESTEOF'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.workbenchnote.parkingmemo"
-    android:versionCode="5"
-    android:versionName="1.4">
+    android:versionCode="6"
+    android:versionName="1.5">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -513,7 +513,7 @@ public class MainActivity extends Activity {
 
         zoneBox.removeAllViews();
         TextView h = new TextView(this);
-        h.setText("\n除外エリア(タップで削除)");
+        h.setText("\n除外エリア(タップで編集)");
         h.setTextColor(C_SUB);
         h.setTextSize(13);
         zoneBox.addView(h);
@@ -524,7 +524,7 @@ public class MainActivity extends Activity {
             Button zb = new Button(this);
             zb.setText(z.name + " (半径" + (int) z.r + "m)");
             styleChip(zb);
-            zb.setOnClickListener(v -> confirmDel(idx));
+            zb.setOnClickListener(v -> editZone(idx));
             zoneBox.addView(zb);
         }
 
@@ -752,13 +752,94 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    void editZone(final int idx) {
+        List<Store.Zone> zs0 = Store.zones(this);
+        if (idx < 0 || idx >= zs0.size()) return;
+        Store.Zone z0 = zs0.get(idx);
+        final EditText name = new EditText(this);
+        name.setHint("名前(例: 自宅)");
+        name.setText(z0.name);
+        final EditText rad = new EditText(this);
+        rad.setInputType(InputType.TYPE_CLASS_NUMBER);
+        rad.setHint("半径(m)");
+        rad.setText(String.valueOf((int) z0.r));
+        final EditText url = new EditText(this);
+        url.setHint("解錠URL（任意）");
+        url.setText(z0.url == null ? "" : z0.url);
+        TextView note = new TextView(this);
+        note.setText("場所（中心）は「地図で選び直す」で変更できます");
+        note.setTextColor(C_SUB);
+        note.setTextSize(13);
+        Button del = new Button(this);
+        del.setText("この除外エリアを削除");
+        del.setTextColor(0xFFFF8A8A);
+        del.setAllCaps(false);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(name);
+        box.addView(rad);
+        box.addView(url);
+        box.addView(note);
+        box.addView(del);
+        final AlertDialog[] holder = new AlertDialog[1];
+        del.setOnClickListener(v -> {
+            if (holder[0] != null) holder[0].dismiss();
+            confirmDel(idx);
+        });
+        holder[0] = new AlertDialog.Builder(this)
+            .setTitle("除外エリアを編集")
+            .setView(box)
+            .setPositiveButton("保存", (d, w) -> saveZoneEdit(idx, name, rad, url))
+            .setNeutralButton("地図で選び直す", (d, w) -> {
+                Intent it = new Intent(this, MapPickActivity.class);
+                it.putExtra("editIdx", idx);
+                it.putExtra("editName", name.getText().toString());
+                it.putExtra("editRad", rad.getText().toString());
+                it.putExtra("editUrl", url.getText().toString());
+                startActivity(it);
+            })
+            .setNegativeButton("キャンセル", null)
+            .show();
+    }
+
+    void saveZoneEdit(final int idx, EditText name, EditText rad, EditText url) {
+        float r;
+        try {
+            r = Float.parseFloat(rad.getText().toString().trim());
+        } catch (Exception e) {
+            r = 0;
+        }
+        if (r <= 0) {
+            toast("半径は1以上の数字で入力してください");
+            return;
+        }
+        synchronized (Store.class) {
+            List<Store.Zone> zs = Store.zones(this);
+            if (idx < 0 || idx >= zs.size()) return;
+            Store.Zone z = zs.get(idx);
+            z.name = name.getText().toString().replace('\t', ' ').replace('\n', ' ').trim();
+            if (z.name.isEmpty()) z.name = "除外エリア";
+            z.r = r;
+            z.url = url.getText().toString().replace('\t', ' ').replace('\n', ' ').trim();
+            Store.saveZones(this, zs);
+        }
+        toast("変更を保存しました");
+        refresh();
+    }
+
     void confirmDel(final int idx) {
+        List<Store.Zone> zs0 = Store.zones(this);
+        if (idx < 0 || idx >= zs0.size()) return;
+        String nm = zs0.get(idx).name;
         new AlertDialog.Builder(this)
-            .setTitle("この除外エリアを削除しますか?")
+            .setTitle("「" + nm + "」を削除しますか?")
             .setPositiveButton("削除", (d, w) -> {
-                List<Store.Zone> zs = Store.zones(this);
-                if (idx < zs.size()) zs.remove(idx);
-                Store.saveZones(this, zs);
+                synchronized (Store.class) {
+                    List<Store.Zone> zs = Store.zones(this);
+                    if (idx < zs.size()) zs.remove(idx);
+                    Store.saveZones(this, zs);
+                }
                 refresh();
             })
             .setNegativeButton("キャンセル", null)
@@ -802,6 +883,7 @@ cat > src/com/workbenchnote/parkingmemo/MapPickActivity.java <<'JAVAEOF'
 package com.workbenchnote.parkingmemo;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.location.Location;
 import android.location.LocationManager;
 import android.os.Bundle;
@@ -819,6 +901,7 @@ import java.util.function.Consumer;
 
 public class MapPickActivity extends Activity {
     WebView wv;
+    int editIdx = -1;
 
     String readAsset(String n) throws java.io.IOException {
         java.io.InputStream in = getAssets().open(n);
@@ -831,7 +914,8 @@ public class MapPickActivity extends Activity {
     }
 
     static String esc(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\x3c");
+        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\x3c")
+                .replace("\n", " ").replace("\r", " ");
     }
 
     @Override
@@ -857,17 +941,47 @@ public class MapPickActivity extends Activity {
             }
         });
 
+        editIdx = getIntent().getIntExtra("editIdx", -1);
+        List<Store.Zone> allZones = Store.zones(this);
+        Store.Zone editZone = (editIdx >= 0 && editIdx < allZones.size())
+            ? allZones.get(editIdx) : null;
+        if (editZone == null) editIdx = -1;
         double lat = 35.68, lon = 139.76;
         int zoom = 5;
         boolean has = false;
-        Location loc = Store.lastKnown(this);
-        if (loc != null) {
-            lat = loc.getLatitude();
-            lon = loc.getLongitude();
-            zoom = 15;
+        if (editZone != null) {
+            lat = editZone.lat;
+            lon = editZone.lon;
+            zoom = 18;
+            has = true;
+        } else {
+            Location loc = Store.lastKnown(this);
+            if (loc != null) {
+                lat = loc.getLatitude();
+                lon = loc.getLongitude();
+                zoom = 15;
+            }
+        }
+        String editName = editZone == null ? "" : editZone.name;
+        String editUrl = (editZone == null || editZone.url == null) ? "" : editZone.url;
+        int editRad = editZone == null ? 150 : Math.max(1, (int) editZone.r);
+        if (editZone != null) {
+            String en = getIntent().getStringExtra("editName");
+            if (en != null) editName = en;
+            String eu = getIntent().getStringExtra("editUrl");
+            if (eu != null) editUrl = eu;
+            String er = getIntent().getStringExtra("editRad");
+            if (er != null) {
+                try {
+                    int v = Integer.parseInt(er.trim());
+                    if (v > 0) editRad = v;
+                } catch (Exception e) { }
+            }
         }
         StringBuilder zj = new StringBuilder("[");
-        for (Store.Zone z : Store.zones(this)) {
+        for (int zi = 0; zi < allZones.size(); zi++) {
+            if (zi == editIdx) continue;
+            Store.Zone z = allZones.get(zi);
             if (zj.length() > 1) zj.append(",");
             zj.append("[\"").append(esc(z.name)).append("\",")
               .append(z.lat).append(",").append(z.lon).append(",").append(z.r).append("]");
@@ -895,7 +1009,11 @@ public class MapPickActivity extends Activity {
                 .replace("__ZOOM__", String.valueOf(zoom))
                 .replace("__HAS__", String.valueOf(has))
                 .replace("__ZONES__", zj.toString())
-                .replace("__HIST__", hj.toString());
+                .replace("__HIST__", hj.toString())
+                .replace("__EDIT__", String.valueOf(editZone != null))
+                .replace("__ENAME__", esc(editName))
+                .replace("__EURL__", esc(editUrl))
+                .replace("__ERAD__", String.valueOf(editRad));
             wv.loadDataWithBaseURL("https://parking.example/", html, "text/html", "utf-8", null);
         } catch (Exception e) {
             Toast.makeText(this, "地図画面を読み込めませんでした", Toast.LENGTH_LONG).show();
@@ -924,23 +1042,60 @@ public class MapPickActivity extends Activity {
 
         @JavascriptInterface
         public void save(String name, double lat, double lon, double r, String url) {
-            Store.Zone z = new Store.Zone();
             String n = name == null ? "" : name;
-            z.name = n.replace('\t', ' ').replace('\n', ' ').trim();
-            if (z.name.isEmpty()) z.name = "除外エリア";
-            z.lat = lat;
-            z.lon = lon;
-            z.r = (float) r;
+            String cleanName = n.replace('\t', ' ').replace('\n', ' ').trim();
+            if (cleanName.isEmpty()) cleanName = "除外エリア";
+            String cleanUrl = url == null ? "" : url.replace("\t", " ").replace("\n", " ").trim();
+            boolean edited = false;
             synchronized (Store.class) {
                 List<Store.Zone> zs = Store.zones(MapPickActivity.this);
-                zs.add(z);
-            z.url = url == null ? "" : url.replace("\t", " ").replace("\n", " ").trim();
+                Store.Zone z;
+                if (editIdx >= 0 && editIdx < zs.size()) {
+                    z = zs.get(editIdx);
+                    edited = true;
+                } else {
+                    z = new Store.Zone();
+                    zs.add(z);
+                }
+                z.name = cleanName;
+                z.lat = lat;
+                z.lon = lon;
+                z.r = (float) r;
+                z.url = cleanUrl;
                 Store.saveZones(MapPickActivity.this, zs);
             }
+            final boolean wasEdited = edited;
             runOnUiThread(new Runnable() {
                 public void run() {
-                    Toast.makeText(MapPickActivity.this, "登録しました", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MapPickActivity.this,
+                        wasEdited ? "変更を保存しました" : "登録しました",
+                        Toast.LENGTH_SHORT).show();
                     finish();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void deleteZone() {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    List<Store.Zone> zs0 = Store.zones(MapPickActivity.this);
+                    if (editIdx < 0 || editIdx >= zs0.size()) return;
+                    String nm = zs0.get(editIdx).name;
+                    new AlertDialog.Builder(MapPickActivity.this)
+                        .setTitle("「" + nm + "」を削除しますか?")
+                        .setPositiveButton("削除", (d, w) -> {
+                            synchronized (Store.class) {
+                                List<Store.Zone> zs = Store.zones(MapPickActivity.this);
+                                if (editIdx < zs.size()) zs.remove(editIdx);
+                                Store.saveZones(MapPickActivity.this, zs);
+                            }
+                            Toast.makeText(MapPickActivity.this, "削除しました",
+                                Toast.LENGTH_SHORT).show();
+                            finish();
+                        })
+                        .setNegativeButton("キャンセル", null)
+                        .show();
                 }
             });
         }
@@ -960,6 +1115,8 @@ html,body{margin:0;height:100%;font-family:sans-serif;background:#17191C;color:#
 #q{flex:1;min-width:0}
 #map{position:absolute;top:56px;bottom:190px;left:0;right:0}
 #bar{position:absolute;bottom:0;left:0;right:0;height:190px;padding:8px;box-sizing:border-box;background:#17191C}
+body.edit #bar{height:240px}
+body.edit #map{bottom:240px}
 .row{display:flex;gap:6px;margin-bottom:6px;align-items:center}
 input{font-size:16px;padding:8px;min-width:0;background:#101215;color:#F2F4F7;border:1px solid #2E3238;border-radius:10px;box-sizing:border-box}
 button{font-size:15px;padding:8px 12px;background:#101215;color:#F2F4F7;border:1px solid #2E3238;border-radius:10px}
@@ -977,15 +1134,17 @@ span{color:#A7B0BC}
 <div class="row"><input id="url" placeholder="解錠URL（任意）" style="flex:1"></div>
 <div class="row"><input id="rs" type="range" min="20" max="1000" step="10" value="150"><input id="rad" type="number" value="150"><span>m</span></div>
 <div class="row"><button id="save" style="flex:1">この場所を除外エリアに登録</button></div>
+<div class="row" id="delrow" style="display:none"><button id="del" style="flex:1;color:#ff8a8a">この除外エリアを削除</button></div>
 <div id="msg">地図をタップして場所を選択。青い点は過去の駐車位置です</div>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-var START=[__LAT__,__LON__],ZOOM=__ZOOM__,HAS=__HAS__,ZONES=__ZONES__,HIST=__HIST__;
+var START=[__LAT__,__LON__],ZOOM=__ZOOM__,HAS=__HAS__,ZONES=__ZONES__,HIST=__HIST__,EDIT=__EDIT__,ENAME="__ENAME__",EURL="__EURL__",ERAD=__ERAD__;
 function $(id){return document.getElementById(id);}
 function msg(t){$('msg').textContent=t;}
 function rad(){var r=parseFloat($('rad').value);return(isNaN(r)||r<=0)?150:r;}
 var map=null,marker=null,circle=null;
+if(EDIT){document.body.className='edit';$('name').value=ENAME;$('url').value=EURL;$('rad').value=ERAD;$('rs').value=Math.min(1000,Math.max(20,ERAD));$('save').textContent='変更を保存';$('delrow').style.display='flex';msg('場所・名前・半径・解錠URLを変更できます');}
 function setPoint(ll){
   if(!map)return;
   if(!marker){
@@ -1025,7 +1184,7 @@ if(typeof L==='undefined'){
     L.circleMarker([p[0],p[1]],{radius:4,color:'#39f',weight:1,fillOpacity:0.8,interactive:false}).addTo(map);
   });
   map.on('click',function(e){setPoint(e.latlng);});
-  if(HAS){setPoint(L.latLng(START[0],START[1]));msg('現在地を選択中。青い点は過去の駐車位置です');}
+  if(HAS){setPoint(L.latLng(START[0],START[1]));msg(EDIT?'登録済みの場所を選択中。地図をタップするかピンを動かして変更できます':'現在地を選択中。青い点は過去の駐車位置です');}
 }
 $('rs').oninput=function(){$('rad').value=this.value;if(circle)circle.setRadius(rad());};
 $('rad').oninput=function(){$('rs').value=$('rad').value;if(circle)circle.setRadius(rad());};
@@ -1044,6 +1203,7 @@ $('go').onclick=function(){
     })
     .catch(function(){msg('検索できませんでした');});
 };
+$('del').onclick=function(){Android.deleteZone();};
 $('save').onclick=function(){
   if(!marker){msg('先に地図をタップして場所を選んでください');return;}
   var ll=marker.getLatLng();
@@ -1085,7 +1245,7 @@ fi
 if aapt2 compile --no-crunch --dir res -o res.zip 2>/dev/null; then
     aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml -A assets res.zip \
         --min-sdk-version 26 --target-sdk-version 34 \
-        --version-code 5 --version-name 1.4
+        --version-code 6 --version-name 1.5
 else
     echo "aapt2 compile が使えないため aapt でパッケージします"
     aapt package --no-crunch -f -M AndroidManifest.xml -S res -A assets -I "$AJ" -F base.apk
