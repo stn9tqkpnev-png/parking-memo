@@ -16,8 +16,8 @@ cat > AndroidManifest.xml <<'MANIFESTEOF'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.workbenchnote.parkingmemo"
-    android:versionCode="3"
-    android:versionName="1.2">
+    android:versionCode="5"
+    android:versionName="1.4">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -25,7 +25,7 @@ cat > AndroidManifest.xml <<'MANIFESTEOF'
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <application android:label="駐車メモ" android:icon="@mipmap/icon"
+    <application android:hasFragileUserData="true" android:label="駐車メモ" android:icon="@mipmap/icon"
         android:theme="@android:style/Theme.DeviceDefault"
         android:allowBackup="false">
         <activity android:name=".MainActivity" android:exported="true">
@@ -306,8 +306,8 @@ public class BtReceiver extends BroadcastReceiver {
             String url = z.url.trim();
             try {
                 java.net.HttpURLConnection con = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                con.setConnectTimeout(5000);
-                con.setReadTimeout(5000);
+                con.setConnectTimeout(10000);
+                con.setReadTimeout(20000);
                 con.setRequestMethod("GET");
                 int code = con.getResponseCode();
                 try {
@@ -324,7 +324,11 @@ public class BtReceiver extends BroadcastReceiver {
                     note(ctx, "解錠リクエストに失敗しました（HTTP " + code + "）", null);
                 }
             } catch (Exception e) {
-                note(ctx, "解錠リクエストに失敗しました（通信エラー）", null);
+                if (e instanceof java.net.SocketTimeoutException) {
+                    note(ctx, "解錠リクエストの結果を確認できませんでした（時間切れ）", null);
+                } else {
+                    note(ctx, "解錠リクエストに失敗しました（通信エラー）", null);
+                }
             }
             return;
         }
@@ -1081,7 +1085,7 @@ fi
 if aapt2 compile --no-crunch --dir res -o res.zip 2>/dev/null; then
     aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml -A assets res.zip \
         --min-sdk-version 26 --target-sdk-version 34 \
-        --version-code 1 --version-name 1.0
+        --version-code 5 --version-name 1.4
 else
     echo "aapt2 compile が使えないため aapt でパッケージします"
     aapt package --no-crunch -f -M AndroidManifest.xml -S res -A assets -I "$AJ" -F base.apk
